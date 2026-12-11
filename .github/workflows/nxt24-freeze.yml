@@ -1,0 +1,66 @@
+name: NXT24 Code Freeze
+
+on:
+  schedule:
+    - cron: "30 4 11 12 *" # 04:30 UTC = 10:00 IST, 11 Dec
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nxt24-freeze
+  cancel-in-progress: false
+
+jobs:
+  freeze:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.triggering_actor == 'nxt24bengalurucrew')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: nxt24-freeze
+    steps:
+      - name: Year guard
+        id: guard
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          year="$(date -u +%Y)"
+          if [ "$EVENT" = "schedule" ] && [ "$year" != "2026" ]; then
+            echo "Scheduled run in UTC year $year, not 2026. Skipping."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # actions/checkout v7.0.1, SHA verified via gh api (lightweight tag -> commit)
+      - name: Checkout main
+        if: steps.guard.outputs.proceed == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.FREEZE_PUSH_TOKEN }}
+
+      - name: Build freeze snapshot
+        if: steps.guard.outputs.proceed == 'true'
+        env:
+          FREEZE_CUTOFF: ${{ vars.FREEZE_CUTOFF || '2026-12-11T10:00:00+05:30' }}
+          ACTOR: ${{ github.triggering_actor }}
+          EVENT: ${{ github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/freeze.sh
+
+      - name: Commit and push snapshot
+        if: steps.guard.outputs.proceed == 'true'
+        run: |
+          git config user.name "nxt24-freeze"
+          git config user.email "nxt24.bengaluru.crew@gmail.com"
+          git add -A nxt24-final-submission-version-0
+          if git diff --cached --quiet; then
+            echo "Nothing to commit; snapshot already up to date."
+            exit 0
+          fi
+          git commit -m "chore: NXT24 code freeze snapshot [skip ci]"
+          git push origin HEAD:main
